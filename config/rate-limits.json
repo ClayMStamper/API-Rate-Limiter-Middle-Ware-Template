@@ -1,0 +1,22 @@
+{
+  "mode": "enforce",
+  "defaultTier": "standard",
+  "tiers": {
+    "anonymous": { "total": { "perMinute": 30 }, "write": { "perMinute": 5 } },
+    "standard": { "total": { "perMinute": 100 }, "write": { "perMinute": 30 } },
+    "premium": { "total": { "perMinute": 500 }, "write": { "perMinute": 150 } }
+  },
+  "orgs": {
+    "org_globex": { "tier": "premium" },
+    "org_initech": { "tier": "standard", "write": { "perMinute": 10, "burst": 5 } }
+  },
+  "endpoints": [
+    {
+      "name": "create-export",
+      "method": "POST",
+      "path": "/v1/exports",
+      "limits": { "anonymous": { "perMinute": 1 }, "standard": { "perMinute": 5 }, "premium": { "perMinute": 20 } }
+    }
+  ],
+  "exemptPaths": ["/healthz"]
+}
