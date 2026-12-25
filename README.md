@@ -8,7 +8,7 @@ of an org's requests, and how many of its writes, can run at once.
 **Not ready for multiple instances.** State lives in process memory, so each
 instance enforces its own copy of every limit. See [What breaks](#what-breaks).
 
-For the reasoning behind each part, see [PATTERNS.md](PATTERNS.md).
+**Reviewing the design or contributing?** Start with [Architecture](#architecture).
 
 ## Run it
 
@@ -74,6 +74,25 @@ limited too.
 | `RateLimiting/RateLimitConfig.cs` | Config schema and validation |
 | `RateLimiting/RateLimitConfigSource.cs` | Live reload |
 | `ApiKeyAuthentication.cs` | Stand-in for real authentication |
+
+## Architecture
+
+[PATTERNS.md](PATTERNS.md) is the architectural analysis. It describes the design
+as 11 linked patterns, from the largest idea to the smallest. Each one gives the
+conflict it settles, how it settles it, and the code that does so. Diagrams show
+the request flow and the main types.
+
+| To understand | Read |
+| --- | --- |
+| How a request moves through the system | [One Gate](PATTERNS.md#2-one-gate) |
+| Why a refused request costs nothing | [All or Nothing](PATTERNS.md#6-all-or-nothing) |
+| How slow requests are contained | [Limited Seats](PATTERNS.md#8-limited-seats) |
+| What happens when the limiter fails | [Open When Broken](PATTERNS.md#9-open-when-broken) |
+| How to change limits safely | [Limits as Settings](PATTERNS.md#10-limits-as-settings), [Rehearsal](PATTERNS.md#11-rehearsal) |
+
+**Before changing behaviour,** read the pattern it belongs to and the ones it links
+to, because a fix for one can break another. Update the pattern in the same commit.
+If a pattern and the code disagree, one of them is a bug.
 
 ## Configuration
 
