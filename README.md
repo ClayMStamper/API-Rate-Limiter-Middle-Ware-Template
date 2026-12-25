@@ -206,7 +206,7 @@ production-level load, or more than one instance.
 ## AI usage
 
 I worked with Claude Code. It wrote the code, tests and docs; I directed and
-reviewed them. I prepared this version before starting the timed challenge.
+reviewed them.
 
 **What I asked for**
 
