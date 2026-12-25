@@ -1,24 +1,33 @@
 # API rate limiter (proof of concept)
 
-Express middleware that stops one client from consuming the API's capacity. It
+ASP.NET Core middleware that stops one client from consuming the API's capacity. It
 checks a per-organization limit, a stricter write limit, and optional
 per-endpoint limits before a request reaches any handler.
 
 **Not ready for multiple instances.** State lives in process memory, so each
 instance enforces its own copy of every limit. See [What breaks](#what-breaks).
 
+For the reasoning behind each part, see [PATTERNS.md](PATTERNS.md).
+
 ## Run it
 
-Needs Node 20 or later.
+Needs the .NET 10 SDK. Run these from the repository root.
 
 ```
-npm install
-npm test
-npm run demo    # one org floods, two workloads carry on
-npm start       # http://localhost:3000
+dotnet test
+dotnet run --project src/ApiRateLimiter    # http://localhost:3000
+dotnet run scripts/incident-demo.cs        # in a second terminal
 ```
 
-Trigger a 429 by running this six times (the export limit is 5 per minute):
+The demo floods the API from one org while other traffic carries on:
+
+```
+acme    POST x300   30 ok  270 limited
+acme    GET  x50    50 ok    0 limited
+globex  GET  x200  200 ok    0 limited
+```
+
+To see a 429 yourself, run this six times (the export limit is 5 per minute):
 
 ```
 curl -i -X POST -H "X-Api-Key: demo-key-acme" http://localhost:3000/v1/exports
@@ -29,7 +38,7 @@ HTTP/1.1 429 Too Many Requests
 Retry-After: 12
 
 {"error":{"code":"rate_limit_exceeded",
-  "message":"Endpoint \"create-export\" limit of 5 requests per minute exceeded. Retry in 12s.",
+  "message":"Endpoint create-export limit of 5 requests per minute exceeded. Retry in 12s.",
   "limit":"endpoint:create-export","limitPerMinute":5,"retryAfterSeconds":12}}
 ```
 
@@ -39,27 +48,34 @@ Demo keys: `demo-key-acme` (standard), `demo-key-globex` (premium),
 ## How it works
 
 ```
-request -> identify org -> rate limiter -> routes
-                             |-- org-total         every request
-                             |-- org-write         anything but GET, HEAD, OPTIONS
-                             `-- endpoint:<name>   if a configured endpoint matches
+routing -> authentication -> rate limiter -> authorization -> handler
+                               |-- org-total         every request
+                               |-- org-write         anything but GET, HEAD, OPTIONS
+                               `-- endpoint:<name>   if a configured endpoint matches
 ```
 
 A request must pass every limit that applies. If any one fails, none are
 charged, so rejected writes do not use up the org's read allowance.
 
-| File | Job |
+The limiter runs before authorization so that requests about to get a 401 are
+limited too.
+
+| File in `src/ApiRateLimiter` | Job |
 | --- | --- |
-| `src/rateLimiter.js` | The middleware: picks the limits, builds the 429 |
-| `src/bucketStore.js` | Token buckets in memory. This is the part Redis replaces |
-| `src/config.js` | Validates and live-reloads the config |
-| `src/app.js` | Sample API. Routes contain no rate-limiting code |
+| `Program.cs` | Sample API. Routes contain no rate-limiting code |
+| `RateLimiting/RateLimitMiddleware.cs` | Picks the limits, builds the 429 |
+| `RateLimiting/BucketStore.cs` | Token buckets in memory. This is the part Redis replaces |
+| `RateLimiting/RateLimitConfig.cs` | Config schema and validation |
+| `RateLimiting/RateLimitConfigSource.cs` | Live reload |
+| `ApiKeyAuthentication.cs` | Stand-in for real authentication |
 
 ## Configuration
 
-Edit `config/rate-limits.json`, or point `RATE_LIMIT_CONFIG` at another file. A
+Edit `src/ApiRateLimiter/rate-limits.json`, or set the environment variable
+`RateLimiting__ConfigFile` to another file. A
 running server picks up changes within about two seconds. An invalid file stops
-startup; an invalid edit to a running server is logged and ignored.
+startup; an invalid edit to a running server is logged and ignored. Unknown
+settings and routes the API does not serve count as invalid.
 
 | Setting | Meaning |
 | --- | --- |
@@ -68,14 +84,24 @@ startup; an invalid edit to a running server is logged and ignored.
 | `tiers.<name>.total` | Limit across all of an org's requests |
 | `tiers.<name>.write` | Limit across all of its writes. Must be below `total` |
 | `orgs.<id>` | A `tier`, plus optional `total` or `write` overrides |
-| `endpoints[]` | `name`, `method`, `path` (`:param` allowed), and a limit for every tier |
-| `exemptPaths` | Paths that are never limited, such as health checks |
+| `endpoints[]` | `name`, `method`, `route` as written in code (`/v1/orders/{id}`), and a limit for every tier |
+| `exemptRoutes` | Routes that are never limited, such as health checks |
 
 A limit is `{ "perMinute": 100, "burst": 100 }`. `burst` is how many requests can
 arrive at once, and defaults to `perMinute`.
 
 ## Decisions and trade-offs
 
+- **Custom store, not .NET's built-in rate limiter.** The built-in chained limiter
+  takes from each limit in turn and does not give tokens back. We sent 50 writes
+  against a write limit of 5 and a total of 100: it blocked 45, but still charged
+  all 50 to the total. A runaway write job would block the org's own reads. The
+  cost is that we own and test this code.
+- **One lock for all buckets.** A decision spans several buckets and must be
+  atomic. The lock covers only arithmetic, and is simpler to get right than a
+  lock per org. Revisit it if profiling shows contention.
+- **Endpoint limits match the route, not the URL text.** `/V1/Exports/` reaches
+  the same handler as `/v1/exports`, so it gets the same limit.
 - **Token bucket, not a fixed window.** It needs two numbers per limit, gives an
   exact `Retry-After`, and has no window edge where every client resumes
   together. The cost: a client that has been idle can spend its full burst and
@@ -108,9 +134,9 @@ Run in `shadow` mode against real traffic before enforcing.
 
 ## Moving to Redis
 
-`store.consume(checks, now)` takes every limit for a request and makes one
-all-or-nothing decision. The middleware already awaits it, so routes and config
-stay as they are. The new store needs:
+`IBucketStore.ConsumeAsync` takes every limit for a request and makes one
+all-or-nothing decision. Routes, config and middleware stay as they are. The new
+store needs:
 
 1. **One Lua script per decision.** Separate read and write calls would let two
    instances spend the same token.
@@ -124,19 +150,25 @@ The cost is a network round trip on every request and a new dependency to run.
 
 ## Testing
 
-Tests run the real sample API over HTTP on a controlled clock. They cover each
-limit, org isolation, exact `Retry-After` timing, path-spelling bypasses, shadow
-mode, store failure, and config reload. Not tested: production-level load, or
-more than one instance.
+Tests run the real sample API in memory on a controlled clock. They cover each
+limit, org isolation, exact `Retry-After` timing, path-spelling bypasses,
+parallel requests, shadow mode, store failure, and config validation and reload.
+
+We also broke the code on purpose, for example by removing the lock or charging
+rejected requests, and confirmed that tests fail each time. Not tested:
+production-level load, or more than one instance.
 
 ## AI usage
 
 > **DRAFT. Clayton: replace this with your own account before submitting.**
 
 - **Asked for:** I gave Claude Code the full brief and asked it to pair with me.
-  It wrote the first version of the code, tests, and this README.
-- **What checking turned up:** Deliberately breaking the code showed that no test
-  covered the float-rounding tolerance. Without it, about half of simulated
-  clients that waited exactly `Retry-After` were rejected again. A test was added.
+  It wrote the code, tests, and docs.
+- **Redirected:** Its first version was in Node. I had it start a git history and
+  re-implement in C#, which I know better. _TODO: say in your own words why, and
+  what you checked in the C# version that you could not have in Node._
+- **What testing turned up in the C# port:** `TimeSpan` truncation made some retry
+  times slightly too short, and a race in the test setup started several servers.
+  Both were fixed.
 - **Kept:** _TODO_
-- **Changed or rejected, and why:** _TODO: a specific decision you made_
+- **Changed or rejected, and why:** _TODO: a specific design decision you made_

@@ -1,0 +1,8 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/ApiRateLimiter/ApiRateLimiter.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/ApiRateLimiter.Tests/ApiRateLimiter.Tests.csproj" />
+  </Folder>
+</Solution>
