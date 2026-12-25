@@ -7,7 +7,8 @@ After Christopher Alexander's *A Pattern Language*. Each pattern has three parts
 - **Solution:** an arrangement in which those forces no longer conflict.
 
 Notes marked **In code** show where each force appears and where it is resolved.
-If a line number has drifted, search for the name beside it.
+If a line number has drifted, search for the name beside it. Diagrams appear only where
+order or structure matters; GitHub draws them in the page.
 
 The patterns run from largest to smallest. Read down to build the system, or up
 to see why a part exists.
@@ -73,6 +74,48 @@ after *Proven Identity (3)*, and decide how it fails with *Open When Broken (9)*
 > **In code:** one line installs the gate: `UseApiRateLimiting` ([Program.cs:14](src/ApiRateLimiter/Program.cs#L14)).
 > `InvokeAsync` ([RateLimitMiddleware.cs:22](src/ApiRateLimiter/RateLimiting/RateLimitMiddleware.cs#L22)) asks `ApiRoutes.PatternOf` ([ApiRoutes.cs:7](src/ApiRateLimiter/RateLimiting/ApiRoutes.cs#L7))
 > which route was chosen, and `LimitsThatApply` ([RateLimitMiddleware.cs:97](src/ApiRateLimiter/RateLimiting/RateLimitMiddleware.cs#L97)) adds any limit set for it.
+
+Execution flow: the path of one request through `Program.cs`.
+
+```mermaid
+flowchart LR
+    Request --> Routing[Routing<br/>picks the route]
+    Routing --> Auth[Authentication<br/>finds the org]
+    Auth --> Gate{Gate<br/>InvokeAsync}
+    Gate -->|allowed| Authz[Authorization]
+    Gate -->|refused| R429[429]
+    Authz -->|has an org| Handler[Route handler]
+    Authz -->|no org| R401[401]
+```
+
+Class diagram: what the gate relies on.
+
+```mermaid
+classDiagram
+    class RateLimitMiddleware {
+        -PartitionedRateLimiter _slots
+        +InvokeAsync(HttpContext)
+        -CheckRatesAsync()
+        -LimitsThatApply()
+    }
+    class RateLimitConfigSource {
+        +RateLimitConfig Current
+        -ReloadIfChanged()
+    }
+    class IBucketStore {
+        <<interface>>
+        +ConsumeAsync(checks) Decision
+    }
+    class MemoryBucketStore {
+        -Lock _gate
+        -Dictionary _buckets
+        -Consume(checks) Decision
+        -Sweep()
+    }
+    RateLimitMiddleware --> RateLimitConfigSource : reads limits
+    RateLimitMiddleware --> IBucketStore : spends tokens
+    IBucketStore <|.. MemoryBucketStore
+```
 
 ## 3. Proven Identity
 
@@ -158,6 +201,20 @@ twice. In one process the step is a lock; across several it is one Redis script.
 > ([BucketStore.cs:66](src/ApiRateLimiter/RateLimiting/BucketStore.cs#L66)). `IBucketStore` ([BucketStore.cs:16](src/ApiRateLimiter/RateLimiting/BucketStore.cs#L16)) is where
 > Redis would take over.
 
+Control flow: `Consume`. Everything inside the box happens under one lock.
+
+```mermaid
+flowchart TD
+    Checks[All limits for one request] --> Lock
+    subgraph Lock["lock (_gate)"]
+        Refill[Work out tokens in every bucket] --> All{Does every bucket<br/>have a token?}
+        All -->|yes| Charge[Take one from each]
+        All -->|no| Leave[Take none]
+    end
+    Charge --> Allowed[Allowed]
+    Leave --> Refused[Refused, with a wait time<br/>for each empty bucket]
+```
+
 ## 7. Honest Refusal
 
 **Context.** When *Refilling Allowance (4)* runs out, the client must be told.
@@ -199,6 +256,29 @@ rarely notice; slow ones can fill only their own organization's seats.
 > seats. One is taken before any tokens are spent ([RateLimitMiddleware.cs:38](src/ApiRateLimiter/RateLimiting/RateLimitMiddleware.cs#L38)),
 > and `using (slot)` ([RateLimitMiddleware.cs:59](src/ApiRateLimiter/RateLimiting/RateLimitMiddleware.cs#L59)) returns it on success, error or disconnect.
 
+Execution flow: how long a seat is held. The rate checks are left out.
+
+```mermaid
+sequenceDiagram
+    participant Client
+    participant Gate as Gate (InvokeAsync)
+    participant Seats as Seats (_slots)
+    participant Handler as Route handler
+    Client->>Gate: request
+    Gate->>Seats: AttemptAcquire
+    alt seat free
+        Seats-->>Gate: seat
+        Gate->>Handler: next(context)
+        Note over Seats,Handler: Seat held while the handler runs
+        Handler-->>Gate: success, error or disconnect
+        Gate->>Seats: seat returned by using (slot)
+        Gate-->>Client: response, if still connected
+    else no seat free
+        Seats-->>Gate: none
+        Gate-->>Client: 429, no tokens spent
+    end
+```
+
 ## 9. Open When Broken
 
 **Context.** *One Gate (2)* puts every request behind a single piece of code.
@@ -218,6 +298,23 @@ to be built.
 > **In code:** the `catch` in `InvokeAsync` logs the fault ([RateLimitMiddleware.cs:55](src/ApiRateLimiter/RateLimiting/RateLimitMiddleware.cs#L55))
 > and the request carries on. The `try` covers only the limiter, so errors from the
 > routes themselves still surface.
+
+Control flow: `InvokeAsync`. Every path ends in the route or a 429; a fault in the
+gate always leads to the route.
+
+```mermaid
+flowchart TD
+    Start[Request] --> Exempt{Exempt route?}
+    Exempt -->|yes| Next[Run the route]
+    Exempt -->|no| Check{Seat free and<br/>all rates allow?}
+    Check -->|yes| Next
+    Check -->|no| Log[Log a warning]
+    Log --> Shadow{Shadow mode?}
+    Shadow -->|yes| Next
+    Shadow -->|no| R429[429]
+    Check -. exception .-> Fault[Log an error]
+    Fault --> Next
+```
 
 ## 10. Limits as Settings
 
@@ -241,6 +338,58 @@ the wrong one, so add *Rehearsal (11)*.
 > ([RateLimitConfigSource.cs:41](src/ApiRateLimiter/RateLimiting/RateLimitConfigSource.cs#L41)). `Validate`
 > ([RateLimitConfig.cs:64](src/ApiRateLimiter/RateLimiting/RateLimitConfig.cs#L64)) reports every problem at once.
 
+Data flow: how an edit reaches requests.
+
+```mermaid
+flowchart LR
+    File[(rate-limits.json)] -->|every 2 seconds| Reload[ReloadIfChanged]
+    Reload -->|text changed| Parse{Parse:<br/>valid?}
+    Parse -->|yes| Current[(_current)]
+    Parse -->|no| Log[Log an error,<br/>leave _current alone]
+    Current -->|read once per request| Gate[InvokeAsync]
+```
+
+Class diagram: the shape of `rate-limits.json`. An org setting left out falls back
+to its tier.
+
+```mermaid
+classDiagram
+    direction LR
+    class RateLimitConfig {
+        +RateLimitMode Mode
+        +string DefaultTier
+        +string[] ExemptRoutes
+        +LimitsFor(orgId)
+        +Parse(json, knownRoutes)$
+    }
+    class TierLimits {
+        +Limit Total
+        +Limit Write
+        +int MaxConcurrent
+    }
+    class OrgLimits {
+        +string? Tier
+        +Limit? Total
+        +Limit? Write
+        +int? MaxConcurrent
+    }
+    class EndpointLimit {
+        +string Name
+        +string Method
+        +string Route
+    }
+    class Limit {
+        +double PerMinute
+        +double? Burst
+    }
+    RateLimitConfig *-- "1..*" TierLimits : Tiers, by name
+    RateLimitConfig *-- "0..*" OrgLimits : Orgs, by id
+    RateLimitConfig *-- "0..*" EndpointLimit : Endpoints
+    TierLimits *-- "2" Limit
+    OrgLimits *-- "0..2" Limit
+    EndpointLimit *-- "1..*" Limit : Limits, by tier
+```
+
 ## 11. Rehearsal
 
 **Context.** *Limits as Settings (10)* catches malformed limits, not mistaken ones.
@@ -257,4 +406,3 @@ once the log names only those you meant to stop.
 
 > **In code:** with `"mode": "shadow"` ([rate-limits.json:2](src/ApiRateLimiter/rate-limits.json#L2)), the refusal is still decided and
 > logged ([RateLimitMiddleware.cs:45](src/ApiRateLimiter/RateLimiting/RateLimitMiddleware.cs#L45)), then dropped ([RateLimitMiddleware.cs:48](src/ApiRateLimiter/RateLimiting/RateLimitMiddleware.cs#L48)).
-
