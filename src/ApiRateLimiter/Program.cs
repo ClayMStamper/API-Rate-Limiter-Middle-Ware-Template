@@ -27,6 +27,11 @@ v1.MapGet("/reports", async (TimeProvider time, CancellationToken cancelled) =>
     await Task.Delay(TimeSpan.FromSeconds(3), time, cancelled); // Stands in for an expensive query.
     return new { rows = 0 };
 });
+v1.MapPost("/imports", async (TimeProvider time, CancellationToken cancelled) =>
+{
+    await Task.Delay(TimeSpan.FromSeconds(3), time, cancelled); // Stands in for a bulk write.
+    return Results.Accepted();
+});
 v1.MapPost("/exports", () => Results.Accepted(value: new { id = "1" }));
 
 app.Run();

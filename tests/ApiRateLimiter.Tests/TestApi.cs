@@ -36,7 +36,11 @@ public sealed class TestApi : WebApplicationFactory<Program>
     public void WriteConfig(Action<JsonNode> edit)
     {
         var config = ShippedConfig();
-        foreach (var (_, tier) in config["tiers"]!.AsObject()) tier!["maxConcurrent"] = 10_000;
+        foreach (var (_, tier) in config["tiers"]!.AsObject())
+        {
+            tier!["maxConcurrent"] = 10_000;
+            tier["maxConcurrentWrites"] = 9_999;
+        }
         edit(config);
         WriteConfig(config.ToJsonString());
     }

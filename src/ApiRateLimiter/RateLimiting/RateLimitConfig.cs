@@ -14,9 +14,14 @@ public sealed record Limit(double PerMinute, double? Burst = null)
 }
 
 /// <param name="MaxConcurrent">How many of an org's requests may be running at once.</param>
-public sealed record TierLimits(Limit Total, Limit Write, int MaxConcurrent);
+/// <param name="MaxConcurrentWrites">How many of those may be writes. The rest stay free for reads.</param>
+/// <param name="Mode">Shadow logs what would be refused without refusing it. Set per tier so that
+/// rehearsing limits on one tier leaves the others protected.</param>
+public sealed record TierLimits(
+    Limit Total, Limit Write, int MaxConcurrent, int MaxConcurrentWrites, RateLimitMode Mode = RateLimitMode.Enforce);
 
-public sealed record OrgLimits(string? Tier = null, Limit? Total = null, Limit? Write = null, int? MaxConcurrent = null);
+public sealed record OrgLimits(
+    string? Tier = null, Limit? Total = null, Limit? Write = null, int? MaxConcurrent = null, int? MaxConcurrentWrites = null);
 
 public sealed record EndpointLimit(string Name, string Method, string Route, Dictionary<string, Limit> Limits);
 
@@ -33,7 +38,6 @@ public sealed record RateLimitConfig
         Converters = { new JsonStringEnumConverter(JsonNamingPolicy.CamelCase, allowIntegerValues: false) },
     };
 
-    public RateLimitMode Mode { get; init; } = RateLimitMode.Enforce;
     public required string DefaultTier { get; init; }
     public required Dictionary<string, TierLimits> Tiers { get; init; }
     public Dictionary<string, OrgLimits> Orgs { get; init; } = [];
@@ -46,7 +50,13 @@ public sealed record RateLimitConfig
         var org = Orgs.GetValueOrDefault(orgId);
         var tierName = org?.Tier ?? DefaultTier;
         var tier = Tiers[tierName];
-        return (tierName, new TierLimits(org?.Total ?? tier.Total, org?.Write ?? tier.Write, org?.MaxConcurrent ?? tier.MaxConcurrent));
+        return (tierName, tier with
+        {
+            Total = org?.Total ?? tier.Total,
+            Write = org?.Write ?? tier.Write,
+            MaxConcurrent = org?.MaxConcurrent ?? tier.MaxConcurrent,
+            MaxConcurrentWrites = org?.MaxConcurrentWrites ?? tier.MaxConcurrentWrites,
+        });
     }
 
     /// <param name="json">Contents of rate-limits.json.</param>
@@ -116,7 +126,8 @@ public sealed record RateLimitConfig
         foreach (var error in ValidateLimit(limits.Total, $"{at}.total")) yield return error;
         foreach (var error in ValidateLimit(limits.Write, $"{at}.write")) yield return error;
         if (limits.Write.PerMinute >= limits.Total.PerMinute) yield return $"{at}: write.perMinute must be lower than total.perMinute";
-        if (limits.MaxConcurrent < 1) yield return $"{at}.maxConcurrent must be at least 1";
+        if (limits.MaxConcurrentWrites < 1) yield return $"{at}.maxConcurrentWrites must be at least 1";
+        if (limits.MaxConcurrentWrites >= limits.MaxConcurrent) yield return $"{at}: maxConcurrentWrites must be lower than maxConcurrent";
     }
 
     private static IEnumerable<string> ValidateLimit(Limit limit, string at)

@@ -1,10 +1,9 @@
 {
-  "mode": "enforce",
   "defaultTier": "standard",
   "tiers": {
-    "anonymous": { "total": { "perMinute": 30 }, "write": { "perMinute": 5 }, "maxConcurrent": 10 },
-    "standard": { "total": { "perMinute": 100 }, "write": { "perMinute": 30 }, "maxConcurrent": 10 },
-    "premium": { "total": { "perMinute": 500 }, "write": { "perMinute": 150 }, "maxConcurrent": 50 }
+    "anonymous": { "total": { "perMinute": 30 }, "write": { "perMinute": 5 }, "maxConcurrent": 10, "maxConcurrentWrites": 5 },
+    "standard": { "total": { "perMinute": 100 }, "write": { "perMinute": 30 }, "maxConcurrent": 10, "maxConcurrentWrites": 5 },
+    "premium": { "total": { "perMinute": 500 }, "write": { "perMinute": 150 }, "maxConcurrent": 50, "maxConcurrentWrites": 25 }
   },
   "orgs": {
     "org_globex": { "tier": "premium" },

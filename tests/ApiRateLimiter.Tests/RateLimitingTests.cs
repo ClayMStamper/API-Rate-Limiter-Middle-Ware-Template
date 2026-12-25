@@ -56,6 +56,20 @@ public class RateLimitingTests
         Assert.Equal((70, 1), await api.SendMany(71, "GET", "/v1/orders"));
     }
 
+    [Fact]
+    public async Task Headers_and_body_describe_the_same_limit()
+    {
+        using var api = new TestApi(config =>
+        {
+            config["tiers"]!["standard"]!["total"]!["burst"] = 5;
+            config["tiers"]!["standard"]!["write"]!["burst"] = 5;
+        });
+        await api.SendMany(5, "POST", "/v1/exports"); // Exhausts all three limits at once.
+        var response = await api.Send("POST", "/v1/exports");
+        Assert.Equal("endpoint:create-export", (string?)(await ErrorOf(response))["limit"]);
+        Assert.Equal("5", response.Headers.GetValues("X-RateLimit-Limit").Single());
+    }
+
     [Theory]
     [InlineData("/v1/exports")]
     [InlineData("/V1/Exports")]
@@ -126,11 +140,14 @@ public class RateLimitingTests
     [Fact]
     public async Task Shadow_mode_logs_what_it_would_block_but_lets_it_through()
     {
-        using var api = new TestApi(config => config["mode"] = "shadow");
+        using var api = new TestApi(config => config["tiers"]!["standard"]!["mode"] = "shadow");
         Assert.Equal((102, 0), await api.SendMany(102, "GET", "/v1/orders"));
         var warnings = api.Logs.GetSnapshot().Where(r => r.Level == LogLevel.Warning && r.Message.StartsWith("Rate limited")).ToList();
         Assert.Equal(2, warnings.Count);
         Assert.Contains("org_acme on org-total", warnings[0].Message);
+
+        // Rehearsing one tier must not switch off protection for another.
+        Assert.Equal((500, 1), await api.SendMany(501, "GET", "/v1/orders", "globex"));
     }
 
     private sealed class BrokenStore : IBucketStore
@@ -178,7 +195,8 @@ public class RateLimitingTests
         var config = TestApi.ShippedConfig();
         config["tiers"]!["standard"]!["write"]!["perMinute"] = 100;
         config["tiers"]!["premium"]!["total"]!["burst"] = 0;
-        config["tiers"]!["anonymous"]!["maxConcurrent"] = 0;
+        config["tiers"]!["anonymous"]!["maxConcurrentWrites"] = 0;
+        config["tiers"]!["standard"]!["maxConcurrent"] = 5;
         config["orgs"]!["org_x"] = new JsonObject { ["tier"] = "gold" };
         config["endpoints"]![0]!["limits"]!.AsObject().Remove("premium");
 
@@ -186,7 +204,8 @@ public class RateLimitingTests
 
         Assert.Contains("tiers.standard: write.perMinute must be lower", message);
         Assert.Contains("tiers.premium.total.burst", message);
-        Assert.Contains("tiers.anonymous.maxConcurrent", message);
+        Assert.Contains("tiers.anonymous.maxConcurrentWrites", message);
+        Assert.Contains("tiers.standard: maxConcurrentWrites must be lower", message);
         Assert.Contains("\"gold\"", message);
         Assert.Contains("must define \"premium\"", message);
     }

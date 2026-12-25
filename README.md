@@ -3,7 +3,7 @@
 ASP.NET Core middleware that stops one client from consuming the API's capacity. It
 checks a per-organization limit, a stricter write limit, and optional
 per-endpoint limits before a request reaches any handler. It also caps how many
-of an org's requests can run at once.
+of an org's requests, and how many of its writes, can run at once.
 
 **Not ready for multiple instances.** State lives in process memory, so each
 instance enforces its own copy of every limit. See [What breaks](#what-breaks).
@@ -53,10 +53,11 @@ Demo keys: `demo-key-acme` (standard), `demo-key-globex` (premium),
 
 ```
 routing -> authentication -> rate limiter -> authorization -> handler
-                               |-- org-concurrency   requests running right now
-                               |-- org-total         every request
-                               |-- org-write         anything but GET, HEAD, OPTIONS
-                               `-- endpoint:<name>   if a configured endpoint matches
+                               |-- org-concurrency        requests running right now
+                               |-- org-write-concurrency  writes running right now
+                               |-- org-total              every request
+                               |-- org-write              all but GET, HEAD, OPTIONS
+                               `-- endpoint:<name>        if a configured endpoint matches
 ```
 
 A request must pass every limit that applies. If any one fails, none are
@@ -84,12 +85,13 @@ settings and routes the API does not serve count as invalid.
 
 | Setting | Meaning |
 | --- | --- |
-| `mode` | `enforce`, or `shadow` to log what would be blocked without blocking |
 | `defaultTier` | Tier for any org not listed in `orgs` |
 | `tiers.<name>.total` | Limit across all of an org's requests |
 | `tiers.<name>.write` | Limit across all of its writes. Must be below `total` |
 | `tiers.<name>.maxConcurrent` | How many of an org's requests may run at once |
-| `orgs.<id>` | A `tier`, plus optional `total`, `write` or `maxConcurrent` overrides |
+| `tiers.<name>.maxConcurrentWrites` | How many of those may be writes. Must be below `maxConcurrent` |
+| `tiers.<name>.mode` | `enforce` (default), or `shadow` to log what would be blocked without blocking |
+| `orgs.<id>` | A `tier`, plus optional overrides for any tier limit except `mode` |
 | `endpoints[]` | `name`, `method`, `route` as written in code (`/v1/orders/{id}`), and a limit for every tier |
 | `exemptRoutes` | Routes that are never limited, such as health checks |
 
@@ -105,11 +107,15 @@ arrive at once, and defaults to `perMinute`.
   cost is that we own and test this code.
 - **Concurrency caps, which the brief did not ask for.** A rate limit counts
   arrivals, not work. A client within 100 per minute can still tie up the API if
-  each request is slow. The cap costs about 17 lines, because here .NET's built-in
-  `ConcurrencyLimiter` does fit: a released slot really is given back. Requests
+  each request is slow. This costs about 40 lines, using .NET's built-in
+  `ConcurrencyLimiter`, which does fit here: a released seat really is given back.
+  Writes get only some of the seats, so slow writes cannot block reads. Requests
   over the cap are refused, not queued, since a queue would hold more memory just
   when the API is struggling. Their `Retry-After` is a fixed 1 second, because we
-  cannot know when a slot will free up.
+  cannot know when a seat will free up.
+- **Shadow mode is set per tier.** One switch for everybody would turn off all
+  protection in order to rehearse one tier. The tier in shadow is unprotected
+  until it goes back to `enforce`.
 - **One lock for all buckets.** A decision spans several buckets and must be
   atomic. The lock covers only arithmetic, and is simpler to get right than a
   lock per org. Revisit it if profiling shows contention.
@@ -138,12 +144,15 @@ arrive at once, and defaults to `perMinute`.
 | **More than one instance** | With N instances a client can get up to N times its limit. Results vary depending on which instance answers. | Stopgap: divide limits by N, which only works if load is balanced evenly. Fix: shared store. |
 | **Memory growth** | One small entry per active org per limit. Entries that have fully refilled are removed each minute. Keys use org ids and rule names, never raw URLs, so a client cannot create unlimited entries. | Fine for this design. Adding per-IP or per-user limits would need a size cap. |
 | **Expensive requests** | Slow ones are held back by the concurrency cap. But a request can be fast here and still costly downstream, and each still counts as 1. | Endpoint limits for known heavy routes, then weighted costs. |
+| **A client retries many requests together** | All get the same `Retry-After`, but only the first few find a token. | Tell clients to retry one at a time, with some random delay. |
+| **A flood of refusals** | Each one writes a log line, so an attack also floods the logs. | Count refusals in a metric and sample the log. |
+| **Changing a concurrency cap live** | Requests already running count against the old cap, so an org can briefly hold seats under both. | Clears as they finish. |
 | **Many clients busy at once** | Each stays within its limit, but together they can exceed capacity. | Needs a global concurrency limit or load shedding. Not built here. |
 | **Unauthenticated floods** | They exhaust the shared anonymous bucket, so valid clients are safe but other anonymous callers are blocked. Requests still reach the API process. | Block at the load balancer or WAF. |
 
 The limits in the config are the examples from the brief, not measured values.
 We do not yet know that 100 per minute would have prevented last week's incident.
-Run in `shadow` mode against real traffic before enforcing.
+Run each tier in `shadow` mode against real traffic before enforcing.
 
 ## Moving to Redis
 
@@ -159,8 +168,8 @@ store needs:
 5. **A short timeout.** Failing open only helps if a slow Redis counts as a
    failure. Falling back to this in-memory store is better than no limit.
 
-Concurrency caps are harder to share. A server that crashes never gives its slots
-back, so shared slots need an expiry that running requests keep renewing. Until
+Concurrency caps are harder to share. A server that crashes never gives its seats
+back, so shared seats need an expiry that running requests keep renewing. Until
 then, a cap per instance still protects that instance.
 
 The cost is a network round trip on every request and a new dependency to run.
@@ -169,7 +178,7 @@ The cost is a network round trip on every request and a new dependency to run.
 
 Tests run the real sample API in memory on a controlled clock. They cover each
 limit, org isolation, exact `Retry-After` timing, path-spelling bypasses,
-parallel requests, concurrency caps and slot release, shadow mode, store failure, and config validation and reload.
+parallel requests, concurrency caps and seat release, shadow mode, store failure, and config validation and reload.
 
 We also broke the code on purpose, for example by removing the lock or charging
 rejected requests, and confirmed that tests fail each time. Not tested:

@@ -48,7 +48,7 @@ that client. Build this with *One Gate (2)*, *Refilling Allowance (4)*,
 *Limited Seats (8)*, and *Limits as Settings (10)*.
 
 > **In code:** `BucketKey` ([BucketStore.cs:4](src/ApiRateLimiter/RateLimiting/BucketStore.cs#L4)) puts the org id in
-> every bucket's key, so no two orgs share a count. `LimitsFor` ([RateLimitConfig.cs:43](src/ApiRateLimiter/RateLimiting/RateLimitConfig.cs#L43))
+> every bucket's key, so no two orgs share a count. `LimitsFor` ([RateLimitConfig.cs:47](src/ApiRateLimiter/RateLimiting/RateLimitConfig.cs#L47))
 > finds each org's allowance.
 
 *Still unresolved:* allowances are per organization, so many clients busy at once
@@ -63,17 +63,18 @@ not built here.
 their feature, not about capacity. If each route must remember to protect itself,
 one eventually forgets. Yet some routes do need their own limit.
 
-> **In code:** the sample API maps six `/v1` routes, starting at [Program.cs:21](src/ApiRateLimiter/Program.cs#L21),
-> and none mentions limits. Yet `/v1/exports` needs a tighter one ([rate-limits.json:17](src/ApiRateLimiter/rate-limits.json#L17)).
+> **In code:** the sample API maps seven `/v1` routes, starting at [Program.cs:21](src/ApiRateLimiter/Program.cs#L21),
+> and none mentions limits. Yet `/v1/exports` needs a tighter one ([rate-limits.json:16](src/ApiRateLimiter/rate-limits.json#L16)).
 
 **Solution.** Put one middleware in front of all routes, and have it look up any
 special limit by the route the router chose. Routes contain no limiting code and
-cannot forget it, while a costly route can still be treated differently. Place it
+cannot forget it, while a costly route can still be treated differently. The only
+way past is a short list of exempt routes, meant for cheap health checks. Place it
 after *Proven Identity (3)*, and decide how it fails with *Open When Broken (9)*.
 
 > **In code:** one line installs the gate: `UseApiRateLimiting` ([Program.cs:14](src/ApiRateLimiter/Program.cs#L14)).
-> `InvokeAsync` ([RateLimitMiddleware.cs:22](src/ApiRateLimiter/RateLimiting/RateLimitMiddleware.cs#L22)) asks `ApiRoutes.PatternOf` ([ApiRoutes.cs:7](src/ApiRateLimiter/RateLimiting/ApiRoutes.cs#L7))
-> which route was chosen, and `LimitsThatApply` ([RateLimitMiddleware.cs:97](src/ApiRateLimiter/RateLimiting/RateLimitMiddleware.cs#L97)) adds any limit set for it.
+> `CheckAsync` ([RateLimitMiddleware.cs:49](src/ApiRateLimiter/RateLimiting/RateLimitMiddleware.cs#L49)) asks `ApiRoutes.PatternOf` ([ApiRoutes.cs:7](src/ApiRateLimiter/RateLimiting/ApiRoutes.cs#L7))
+> which route was chosen, and `LimitsThatApply` ([RateLimitMiddleware.cs:120](src/ApiRateLimiter/RateLimiting/RateLimitMiddleware.cs#L120)) adds any limit set for it.
 
 Execution flow: the path of one request through `Program.cs`.
 
@@ -93,10 +94,11 @@ Class diagram: what the gate relies on.
 ```mermaid
 classDiagram
     class RateLimitMiddleware {
-        -PartitionedRateLimiter _slots
+        -PartitionedRateLimiter _seats
         +InvokeAsync(HttpContext)
-        -CheckRatesAsync()
-        -LimitsThatApply()
+        -CheckAsync()
+        -TakeSeats()
+        -SpendTokensAsync()
     }
     class RateLimitConfigSource {
         +RateLimitConfig Current
@@ -126,7 +128,7 @@ one to ask. But a caller who picks its own name can spend another's allowance or
 invent a new one. Refusing to count the nameless would leave them unlimited.
 
 > **In code:** a test sends a forged `X-Org-Id` header to borrow another org's
-> allowance ([RateLimitingTests.cs:103](tests/ApiRateLimiter.Tests/RateLimitingTests.cs#L103)).
+> allowance ([RateLimitingTests.cs:117](tests/ApiRateLimiter.Tests/RateLimitingTests.cs#L117)).
 
 **Solution.** Take the organization only from a verified credential, and charge
 everyone without one to a single small shared allowance. Names cannot be forged,
@@ -134,8 +136,8 @@ and having no name gains nothing.
 
 > **In code:** `HandleAuthenticateAsync` ([ApiKeyAuthentication.cs:26](src/ApiRateLimiter/ApiKeyAuthentication.cs#L26)) sets the
 > `org_id` claim from the API key, and the gate reads only that claim
-> ([RateLimitMiddleware.cs:34](src/ApiRateLimiter/RateLimiting/RateLimitMiddleware.cs#L34)). No claim means the `anonymous` tier
-> ([RateLimitConfig.cs:45](src/ApiRateLimiter/RateLimiting/RateLimitConfig.cs#L45)).
+> ([RateLimitMiddleware.cs:59](src/ApiRateLimiter/RateLimiting/RateLimitMiddleware.cs#L59)). No claim means the `anonymous` tier
+> ([RateLimitConfig.cs:49](src/ApiRateLimiter/RateLimiting/RateLimitConfig.cs#L49)).
 
 ## 4. Refilling Allowance
 
@@ -172,12 +174,13 @@ around. One low limit on everything would starve its reads.
 
 **Solution.** Charge every write to one smaller allowance for the whole
 organization, as well as to its total. Spreading writes gains nothing, and because
-the write limit is always below the total, writes alone cannot use up the room for
-reads. This depends on *All or Nothing (6)*.
+the write limit is always below the total, writes alone cannot use up the tokens
+for reads. This depends on *All or Nothing (6)*. Slow writes can still take up all
+the time, which *Limited Seats (8)* prevents.
 
 > **In code:** `LimitsThatApply` adds the same `org-write` limit to every request
-> that is not a read ([RateLimitMiddleware.cs:103](src/ApiRateLimiter/RateLimiting/RateLimitMiddleware.cs#L103)). `ValidateTier` rejects a write limit that
-> is not below the total ([RateLimitConfig.cs:118](src/ApiRateLimiter/RateLimiting/RateLimitConfig.cs#L118)).
+> that is not a read ([RateLimitMiddleware.cs:124](src/ApiRateLimiter/RateLimiting/RateLimitMiddleware.cs#L124)). `ValidateTier` rejects a write limit that
+> is not below the total ([RateLimitConfig.cs:128](src/ApiRateLimiter/RateLimiting/RateLimitConfig.cs#L128)).
 
 ## 6. All or Nothing
 
@@ -190,11 +193,12 @@ its reads to work that never ran. Checking first and charging later avoids that,
 but lets two simultaneous requests spend the same token.
 
 > **In code:** a POST to `/v1/exports` must pass three buckets at once: `org-total`,
-> `org-write` and `endpoint:create-export`. They are gathered at [RateLimitMiddleware.cs:76](src/ApiRateLimiter/RateLimiting/RateLimitMiddleware.cs#L76).
+> `org-write` and `endpoint:create-export`. They are gathered at [RateLimitMiddleware.cs:99](src/ApiRateLimiter/RateLimiting/RateLimitMiddleware.cs#L99).
 
-**Solution.** Check every limit and charge every limit as one indivisible step,
+**Solution.** Check every token limit and charge every one as one indivisible step,
 and charge none if any refuses. Refused work costs nothing, and no token is spent
 twice. In one process the step is a lock; across several it is one Redis script.
+*Limited Seats (8)* needs no such step, because a seat can be given back.
 
 > **In code:** `Consume` ([BucketStore.cs:49](src/ApiRateLimiter/RateLimiting/BucketStore.cs#L49)) takes the lock, checks every
 > bucket ([BucketStore.cs:62](src/ApiRateLimiter/RateLimiting/BucketStore.cs#L62)), and charges them only if all passed
@@ -224,16 +228,22 @@ work done. Told only "no", it retries at once, and the refusals become load of
 their own.
 
 > **In code:** several limits can refuse the same request, each with its own wait.
-> Reporting the shorter one would send the client back too early ([RateLimitMiddleware.cs:85](src/ApiRateLimiter/RateLimiting/RateLimitMiddleware.cs#L85)).
+> Reporting the shorter one would send the client back too early, so headers and body
+> both describe the one that clears last ([RateLimitMiddleware.cs:105](src/ApiRateLimiter/RateLimiting/RateLimitMiddleware.cs#L105)).
 
-**Solution.** Say which limit was reached and exactly when to return: a 429, the
-limit's name, and a `Retry-After` computed from the refill rate and rounded up. A
-client that obeys gets its work done at the earliest useful moment, which is also
-the least load for the service.
+**Solution.** Say which limit was reached and the earliest moment another token will
+exist: a 429, the limit's name, and a `Retry-After` computed from the refill rate and
+rounded up. A client with one request waiting succeeds by obeying, and returning any
+sooner gains it nothing.
+
+*Still unresolved:* a client with many requests waiting is told the same moment for
+all of them, though only the first few will find a token. Such clients should retry one
+at a time. When no seat is free (8), the moment cannot be known, so the wait is a
+fixed guess of one second.
 
 > **In code:** `TimeUntilToken` ([BucketStore.cs:108](src/ApiRateLimiter/RateLimiting/BucketStore.cs#L108)) computes the
-> wait and rounds it up. `Reject` ([RateLimitMiddleware.cs:93](src/ApiRateLimiter/RateLimiting/RateLimitMiddleware.cs#L93)) names the limit,
-> and `Retry-After` is set at [RateLimitMiddleware.cs:68](src/ApiRateLimiter/RateLimiting/RateLimitMiddleware.cs#L68).
+> wait and rounds it up. `Reject` ([RateLimitMiddleware.cs:116](src/ApiRateLimiter/RateLimiting/RateLimitMiddleware.cs#L116)) names the limit,
+> and `Retry-After` is set at [RateLimitMiddleware.cs:36](src/ApiRateLimiter/RateLimiting/RateLimitMiddleware.cs#L36).
 
 ## 8. Limited Seats
 
@@ -243,18 +253,26 @@ depends on how long each request stays.
 **Problem.** A slow request holds threads and connections until it ends. A client
 well within its rate can start many slow requests together and take all of them. A
 lower rate would stop that, but would also punish clients whose requests are quick.
+One shared pool of seats has the same flaw one level down: slow writes could fill it
+and shut an organization out of its own reads, undoing *Narrower Door for Writes (5)*.
 
-> **In code:** `/v1/reports` ([Program.cs:25](src/ApiRateLimiter/Program.cs#L25)) takes three seconds. The demo
-> sends 40 at once ([incident-demo.cs:13](scripts/incident-demo.cs#L13)), all within the rate limit.
+> **In code:** `/v1/reports` ([Program.cs:25](src/ApiRateLimiter/Program.cs#L25)) and `/v1/imports`
+> ([Program.cs:30](src/ApiRateLimiter/Program.cs#L30)) each take three seconds. The demo sends 40 reports at once
+> ([incident-demo.cs:13](scripts/incident-demo.cs#L13)), all within the rate limit.
 
 **Solution.** Give each organization a fixed number of seats. A request takes one
 on arrival and gives it back when it ends, however it ends. With none free, it is
 refused at once and spends no tokens. Quick requests free their seats fast and
-rarely notice; slow ones can fill only their own organization's seats.
+rarely notice; slow ones can fill only their own organization's seats. Let writes
+use only some of the seats, so reads always have the rest.
 
-> **In code:** `_slots` ([RateLimitMiddleware.cs:18](src/ApiRateLimiter/RateLimiting/RateLimitMiddleware.cs#L18)) holds each org's
-> seats. One is taken before any tokens are spent ([RateLimitMiddleware.cs:38](src/ApiRateLimiter/RateLimiting/RateLimitMiddleware.cs#L38)),
-> and `using (slot)` ([RateLimitMiddleware.cs:59](src/ApiRateLimiter/RateLimiting/RateLimitMiddleware.cs#L59)) returns it on success, error or disconnect.
+*Still unresolved:* seats are counted on each server. Sharing them is harder than
+sharing tokens, because a server that crashes never gives its seats back.
+
+> **In code:** `_seats` ([RateLimitMiddleware.cs:20](src/ApiRateLimiter/RateLimiting/RateLimitMiddleware.cs#L20)) holds the pools.
+> `TakeSeats` ([RateLimitMiddleware.cs:80](src/ApiRateLimiter/RateLimiting/RateLimitMiddleware.cs#L80)) runs before any tokens are spent
+> ([RateLimitMiddleware.cs:63](src/ApiRateLimiter/RateLimiting/RateLimitMiddleware.cs#L63)), and makes writes take a seat from their own smaller pool first
+> ([RateLimitMiddleware.cs:84](src/ApiRateLimiter/RateLimiting/RateLimitMiddleware.cs#L84)). The `finally` in `InvokeAsync` ([RateLimitMiddleware.cs:42](src/ApiRateLimiter/RateLimiting/RateLimitMiddleware.cs#L42)) returns them.
 
 Execution flow: how long a seat is held. The rate checks are left out.
 
@@ -262,16 +280,16 @@ Execution flow: how long a seat is held. The rate checks are left out.
 sequenceDiagram
     participant Client
     participant Gate as Gate (InvokeAsync)
-    participant Seats as Seats (_slots)
+    participant Seats as Seats (_seats)
     participant Handler as Route handler
     Client->>Gate: request
-    Gate->>Seats: AttemptAcquire
-    alt seat free
-        Seats-->>Gate: seat
+    Gate->>Seats: TakeSeats (a write needs two)
+    alt seats free
+        Seats-->>Gate: seats
         Gate->>Handler: next(context)
         Note over Seats,Handler: Seat held while the handler runs
         Handler-->>Gate: success, error or disconnect
-        Gate->>Seats: seat returned by using (slot)
+        Gate->>Seats: seats returned by finally
         Gate-->>Client: response, if still connected
     else no seat free
         Seats-->>Gate: none
@@ -287,19 +305,20 @@ sequenceDiagram
 of everything, it can also take everything down. Closing on a fault turns a small
 bug into an outage. Opening quietly leaves the service exposed with nobody aware.
 
-> **In code:** every request passes through `InvokeAsync` ([RateLimitMiddleware.cs:22](src/ApiRateLimiter/RateLimiting/RateLimitMiddleware.cs#L22)), so
+> **In code:** every request passes through `InvokeAsync` ([RateLimitMiddleware.cs:24](src/ApiRateLimiter/RateLimiting/RateLimitMiddleware.cs#L24)), so
 > an uncaught error there would fail every route.
 
 **Solution.** If the gate itself fails, let the request through and log an error
 that someone is alerted to. The service survives the fault, and the loss of
 protection is brief because it is seen. The log exists here; the alert is still
-to be built.
+to be built. A gate that hangs is as closed as one that refuses, so a remote store
+would also need a short timeout.
 
-> **In code:** the `catch` in `InvokeAsync` logs the fault ([RateLimitMiddleware.cs:55](src/ApiRateLimiter/RateLimiting/RateLimitMiddleware.cs#L55))
-> and the request carries on. The `try` covers only the limiter, so errors from the
+> **In code:** the `catch` in `CheckAsync` logs the fault ([RateLimitMiddleware.cs:75](src/ApiRateLimiter/RateLimiting/RateLimitMiddleware.cs#L75))
+> and the request carries on. That `try` covers only the limiter, so errors from the
 > routes themselves still surface.
 
-Control flow: `InvokeAsync`. Every path ends in the route or a 429; a fault in the
+Control flow: `InvokeAsync` and `CheckAsync`. Every path ends in the route or a 429; a fault in the
 gate always leads to the route.
 
 ```mermaid
@@ -325,8 +344,8 @@ clients and capacity.
 quick edit is where typos happen, and a mistyped limit can block every client or
 protect none.
 
-> **In code:** the numbers live in `rate-limits.json` ([rate-limits.json:4](src/ApiRateLimiter/rate-limits.json#L4)). A test writes a
-> broken file while the API is running ([RateLimitingTests.cs:150](tests/ApiRateLimiter.Tests/RateLimitingTests.cs#L150)).
+> **In code:** the numbers live in `rate-limits.json` ([rate-limits.json:3](src/ApiRateLimiter/rate-limits.json#L3)). A test writes a
+> broken file while the API is running ([RateLimitingTests.cs:167](tests/ApiRateLimiter.Tests/RateLimitingTests.cs#L167)).
 
 **Solution.** Keep limits in a file the running service re-reads, and check the
 whole file before using any of it. A bad edit is rejected and the last good limits
@@ -336,7 +355,7 @@ the wrong one, so add *Rehearsal (11)*.
 > **In code:** `ReloadIfChanged` ([RateLimitConfigSource.cs:34](src/ApiRateLimiter/RateLimiting/RateLimitConfigSource.cs#L34)) re-reads the file every
 > two seconds, and replaces `_current` only after `Parse` succeeds
 > ([RateLimitConfigSource.cs:41](src/ApiRateLimiter/RateLimiting/RateLimitConfigSource.cs#L41)). `Validate`
-> ([RateLimitConfig.cs:64](src/ApiRateLimiter/RateLimiting/RateLimitConfig.cs#L64)) reports every problem at once.
+> ([RateLimitConfig.cs:74](src/ApiRateLimiter/RateLimiting/RateLimitConfig.cs#L74)) reports every problem at once.
 
 Data flow: how an edit reaches requests.
 
@@ -356,7 +375,6 @@ to its tier.
 classDiagram
     direction LR
     class RateLimitConfig {
-        +RateLimitMode Mode
         +string DefaultTier
         +string[] ExemptRoutes
         +LimitsFor(orgId)
@@ -366,12 +384,15 @@ classDiagram
         +Limit Total
         +Limit Write
         +int MaxConcurrent
+        +int MaxConcurrentWrites
+        +RateLimitMode Mode
     }
     class OrgLimits {
         +string? Tier
         +Limit? Total
         +Limit? Write
         +int? MaxConcurrent
+        +int? MaxConcurrentWrites
     }
     class EndpointLimit {
         +string Name
@@ -395,14 +416,17 @@ classDiagram
 **Context.** *Limits as Settings (10)* catches malformed limits, not mistaken ones.
 
 **Problem.** Only real traffic shows whether a limit is right, but enforcing a
-wrong one on real traffic hurts the clients it was meant to protect.
+wrong one on real traffic hurts the clients it was meant to protect. Lifting
+enforcement for everyone while you test would expose those whose limits already work.
 
 > **In code:** `Validate` can tell that a limit of 100 is well formed, but not that a
-> client needs 150. The shipped caps of 10 and 50 ([rate-limits.json:7](src/ApiRateLimiter/rate-limits.json#L7)) are guesses too.
+> client needs 150. The shipped caps of 10 and 50 ([rate-limits.json:6](src/ApiRateLimiter/rate-limits.json#L6)) are guesses too.
 
-**Solution.** Run the gate in shadow: make every decision, log the refusals, and
-let everything pass. Real traffic tests the limits at no cost to clients. Enforce
-once the log names only those you meant to stop.
+**Solution.** Run one tier at a time in shadow: make every decision, log the
+refusals, and let that tier pass. Real traffic tests the limits without refusing
+anyone, and other tiers stay protected. Enforce once the log names only those you
+meant to stop. Until then the rehearsing tier has no protection, so keep it short.
 
-> **In code:** with `"mode": "shadow"` ([rate-limits.json:2](src/ApiRateLimiter/rate-limits.json#L2)), the refusal is still decided and
-> logged ([RateLimitMiddleware.cs:45](src/ApiRateLimiter/RateLimiting/RateLimitMiddleware.cs#L45)), then dropped ([RateLimitMiddleware.cs:48](src/ApiRateLimiter/RateLimiting/RateLimitMiddleware.cs#L48)).
+> **In code:** `Mode` belongs to a tier ([RateLimitConfig.cs:21](src/ApiRateLimiter/RateLimiting/RateLimitConfig.cs#L21)). With
+> `"mode": "shadow"`, the refusal is still decided and logged ([RateLimitMiddleware.cs:67](src/ApiRateLimiter/RateLimiting/RateLimitMiddleware.cs#L67)), then
+> dropped ([RateLimitMiddleware.cs:70](src/ApiRateLimiter/RateLimiting/RateLimitMiddleware.cs#L70)).
