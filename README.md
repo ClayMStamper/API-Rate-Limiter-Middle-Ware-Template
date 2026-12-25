@@ -126,7 +126,7 @@ arrive at once, and defaults to `perMinute`.
 | **Memory growth** | One small entry per active org per limit. Entries that have fully refilled are removed each minute. Keys use org ids and rule names, never raw URLs, so a client cannot create unlimited entries. | Fine for this design. Adding per-IP or per-user limits would need a size cap. |
 | **Expensive requests** | Every request costs 1. A hundred slow reports can hurt more than a thousand cheap reads. | Add endpoint limits for known heavy routes, then per-org concurrency caps or weighted costs. |
 | **Many clients busy at once** | Each stays within its limit, but together they can exceed capacity. | Needs a global concurrency limit or load shedding. Not built here. |
-| **Unauthenticated floods** | They exhaust the shared anonymous bucket, so valid clients are safe but other anonymous callers are blocked. Requests still reach Node. | Block at the load balancer or WAF. |
+| **Unauthenticated floods** | They exhaust the shared anonymous bucket, so valid clients are safe but other anonymous callers are blocked. Requests still reach the API process. | Block at the load balancer or WAF. |
 
 The limits in the config are the examples from the brief, not measured values.
 We do not yet know that 100 per minute would have prevented last week's incident.
