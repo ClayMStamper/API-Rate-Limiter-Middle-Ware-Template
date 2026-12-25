@@ -205,15 +205,34 @@ production-level load, or more than one instance.
 
 ## AI usage
 
-> **DRAFT. Clayton: replace this with your own account before submitting.**
+I worked with Claude Code. It wrote the code, tests and docs; I directed and
+reviewed them.
 
-- **Asked for:** I gave Claude Code the full brief and asked it to pair with me.
-  It wrote the code, tests, and docs.
-- **Redirected:** Its first version was in Node. I had it start a git history and
-  re-implement in C#, which I know better. _TODO: say in your own words why, and
-  what you checked in the C# version that you could not have in Node._
-- **What testing turned up in the C# port:** `TimeSpan` truncation made some retry
-  times slightly too short, and a race in the test setup started several servers.
-  Both were fixed.
-- **Kept:** _TODO_
-- **Changed or rejected, and why:** _TODO: a specific design decision you made_
+**What I asked for**
+
+1. I gave Claude the full brief so it had the context, then asked for a first
+   solution. I read through that version and its documentation in VS Code.
+2. I asked for a pattern language in the style of Christopher Alexander: a
+   hierarchy of context, problem and solution, where each larger idea contains
+   smaller ones. I also asked for diagrams of the control, execution and data flow.
+
+**What I changed**
+
+I had Claude replace its first implementation, in Node, with C#. I read C# more
+fluently and can recognize its structure at a large scale, so I could review the
+design properly.
+
+That choice had a cost. Node runs this code on a single thread, so checking and
+charging a limit cannot be interrupted. C# handles requests in parallel, so the
+same step needs an explicit lock, which became the main point of fragility. I made
+sure it was covered in two ways:
+
+- **By structure:** every read and write of the buckets happens under one lock.
+- **By tests:** we removed the lock on purpose and confirmed that tests fail.
+
+**What I kept**
+
+- **The overall design,** after reviewing its structure, documentation and tests.
+- **The pattern language,** because it gives both the model and the team a compass.
+  Anyone can enter at the level of detail they need, from the largest idea down to
+  a specific line of code, and see the problem, the solution and where it fits.
