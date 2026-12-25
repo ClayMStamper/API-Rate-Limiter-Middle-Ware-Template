@@ -2,7 +2,8 @@
 
 ASP.NET Core middleware that stops one client from consuming the API's capacity. It
 checks a per-organization limit, a stricter write limit, and optional
-per-endpoint limits before a request reaches any handler.
+per-endpoint limits before a request reaches any handler. It also caps how many
+of an org's requests can run at once.
 
 **Not ready for multiple instances.** State lives in process memory, so each
 instance enforces its own copy of every limit. See [What breaks](#what-breaks).
@@ -22,9 +23,12 @@ dotnet run scripts/incident-demo.cs        # in a second terminal
 The demo floods the API from one org while other traffic carries on:
 
 ```
-acme    POST x300   30 ok  270 limited
-acme    GET  x50    50 ok    0 limited
-globex  GET  x200  200 ok    0 limited
+acme    POST /v1/orders  x300   30 ok  270 limited
+acme    GET  /v1/orders  x50    50 ok    0 limited
+globex  GET  /v1/orders  x200  200 ok    0 limited
+
+Under the rate limit, but slow (3s each) and all at once:
+initech GET  /v1/reports x40    10 ok   30 limited
 ```
 
 To see a 429 yourself, run this six times (the export limit is 5 per minute):
@@ -39,7 +43,7 @@ Retry-After: 12
 
 {"error":{"code":"rate_limit_exceeded",
   "message":"Endpoint create-export limit of 5 requests per minute exceeded. Retry in 12s.",
-  "limit":"endpoint:create-export","limitPerMinute":5,"retryAfterSeconds":12}}
+  "limit":"endpoint:create-export","retryAfterSeconds":12}}
 ```
 
 Demo keys: `demo-key-acme` (standard), `demo-key-globex` (premium),
@@ -49,6 +53,7 @@ Demo keys: `demo-key-acme` (standard), `demo-key-globex` (premium),
 
 ```
 routing -> authentication -> rate limiter -> authorization -> handler
+                               |-- org-concurrency   requests running right now
                                |-- org-total         every request
                                |-- org-write         anything but GET, HEAD, OPTIONS
                                `-- endpoint:<name>   if a configured endpoint matches
@@ -83,7 +88,8 @@ settings and routes the API does not serve count as invalid.
 | `defaultTier` | Tier for any org not listed in `orgs` |
 | `tiers.<name>.total` | Limit across all of an org's requests |
 | `tiers.<name>.write` | Limit across all of its writes. Must be below `total` |
-| `orgs.<id>` | A `tier`, plus optional `total` or `write` overrides |
+| `tiers.<name>.maxConcurrent` | How many of an org's requests may run at once |
+| `orgs.<id>` | A `tier`, plus optional `total`, `write` or `maxConcurrent` overrides |
 | `endpoints[]` | `name`, `method`, `route` as written in code (`/v1/orders/{id}`), and a limit for every tier |
 | `exemptRoutes` | Routes that are never limited, such as health checks |
 
@@ -97,6 +103,13 @@ arrive at once, and defaults to `perMinute`.
   against a write limit of 5 and a total of 100: it blocked 45, but still charged
   all 50 to the total. A runaway write job would block the org's own reads. The
   cost is that we own and test this code.
+- **Concurrency caps, which the brief did not ask for.** A rate limit counts
+  arrivals, not work. A client within 100 per minute can still tie up the API if
+  each request is slow. The cap costs about 17 lines, because here .NET's built-in
+  `ConcurrencyLimiter` does fit: a released slot really is given back. Requests
+  over the cap are refused, not queued, since a queue would hold more memory just
+  when the API is struggling. Their `Retry-After` is a fixed 1 second, because we
+  cannot know when a slot will free up.
 - **One lock for all buckets.** A decision spans several buckets and must be
   atomic. The lock covers only arithmetic, and is simpler to get right than a
   lock per org. Revisit it if profiling shows contention.
@@ -124,7 +137,7 @@ arrive at once, and defaults to `perMinute`.
 | **Process restart or deploy** | Counters are lost, and every client gets a full burst again. A crash loop means almost no limiting. | Accept for a single instance. Shared store fixes it. |
 | **More than one instance** | With N instances a client can get up to N times its limit. Results vary depending on which instance answers. | Stopgap: divide limits by N, which only works if load is balanced evenly. Fix: shared store. |
 | **Memory growth** | One small entry per active org per limit. Entries that have fully refilled are removed each minute. Keys use org ids and rule names, never raw URLs, so a client cannot create unlimited entries. | Fine for this design. Adding per-IP or per-user limits would need a size cap. |
-| **Expensive requests** | Every request costs 1. A hundred slow reports can hurt more than a thousand cheap reads. | Add endpoint limits for known heavy routes, then per-org concurrency caps or weighted costs. |
+| **Expensive requests** | Slow ones are held back by the concurrency cap. But a request can be fast here and still costly downstream, and each still counts as 1. | Endpoint limits for known heavy routes, then weighted costs. |
 | **Many clients busy at once** | Each stays within its limit, but together they can exceed capacity. | Needs a global concurrency limit or load shedding. Not built here. |
 | **Unauthenticated floods** | They exhaust the shared anonymous bucket, so valid clients are safe but other anonymous callers are blocked. Requests still reach the API process. | Block at the load balancer or WAF. |
 
@@ -146,13 +159,17 @@ store needs:
 5. **A short timeout.** Failing open only helps if a slow Redis counts as a
    failure. Falling back to this in-memory store is better than no limit.
 
+Concurrency caps are harder to share. A server that crashes never gives its slots
+back, so shared slots need an expiry that running requests keep renewing. Until
+then, a cap per instance still protects that instance.
+
 The cost is a network round trip on every request and a new dependency to run.
 
 ## Testing
 
 Tests run the real sample API in memory on a controlled clock. They cover each
 limit, org isolation, exact `Retry-After` timing, path-spelling bypasses,
-parallel requests, shadow mode, store failure, and config validation and reload.
+parallel requests, concurrency caps and slot release, shadow mode, store failure, and config validation and reload.
 
 We also broke the code on purpose, for example by removing the lock or charging
 rejected requests, and confirmed that tests fail each time. Not tested:

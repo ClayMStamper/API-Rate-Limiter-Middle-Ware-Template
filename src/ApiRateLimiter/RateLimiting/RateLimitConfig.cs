@@ -13,9 +13,10 @@ public sealed record Limit(double PerMinute, double? Burst = null)
     public double Capacity => Burst ?? PerMinute;
 }
 
-public sealed record TierLimits(Limit Total, Limit Write);
+/// <param name="MaxConcurrent">How many of an org's requests may be running at once.</param>
+public sealed record TierLimits(Limit Total, Limit Write, int MaxConcurrent);
 
-public sealed record OrgLimits(string? Tier = null, Limit? Total = null, Limit? Write = null);
+public sealed record OrgLimits(string? Tier = null, Limit? Total = null, Limit? Write = null, int? MaxConcurrent = null);
 
 public sealed record EndpointLimit(string Name, string Method, string Route, Dictionary<string, Limit> Limits);
 
@@ -45,7 +46,7 @@ public sealed record RateLimitConfig
         var org = Orgs.GetValueOrDefault(orgId);
         var tierName = org?.Tier ?? DefaultTier;
         var tier = Tiers[tierName];
-        return (tierName, new TierLimits(org?.Total ?? tier.Total, org?.Write ?? tier.Write));
+        return (tierName, new TierLimits(org?.Total ?? tier.Total, org?.Write ?? tier.Write, org?.MaxConcurrent ?? tier.MaxConcurrent));
     }
 
     /// <param name="json">Contents of rate-limits.json.</param>
@@ -69,7 +70,7 @@ public sealed record RateLimitConfig
 
         foreach (var (name, tier) in Tiers)
         {
-            foreach (var error in ValidatePair(tier, $"tiers.{name}")) yield return error;
+            foreach (var error in ValidateTier(tier, $"tiers.{name}")) yield return error;
         }
 
         foreach (var (id, org) in Orgs)
@@ -79,7 +80,7 @@ public sealed record RateLimitConfig
                 yield return $"orgs.{id}: tier \"{org.Tier ?? DefaultTier}\" is not defined";
                 continue;
             }
-            foreach (var error in ValidatePair(LimitsFor(id).Limits, $"orgs.{id}")) yield return error;
+            foreach (var error in ValidateTier(LimitsFor(id).Limits, $"orgs.{id}")) yield return error;
         }
 
         foreach (var duplicate in Endpoints.GroupBy(e => e.Name).Where(g => g.Count() > 1))
@@ -110,11 +111,12 @@ public sealed record RateLimitConfig
         }
     }
 
-    private static IEnumerable<string> ValidatePair(TierLimits limits, string at)
+    private static IEnumerable<string> ValidateTier(TierLimits limits, string at)
     {
         foreach (var error in ValidateLimit(limits.Total, $"{at}.total")) yield return error;
         foreach (var error in ValidateLimit(limits.Write, $"{at}.write")) yield return error;
         if (limits.Write.PerMinute >= limits.Total.PerMinute) yield return $"{at}: write.perMinute must be lower than total.perMinute";
+        if (limits.MaxConcurrent < 1) yield return $"{at}.maxConcurrent must be at least 1";
     }
 
     private static IEnumerable<string> ValidateLimit(Limit limit, string at)

@@ -29,10 +29,14 @@ public sealed class TestApi : WebApplicationFactory<Program>
     public static JsonNode ShippedConfig() =>
         JsonNode.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "rate-limits.json")))!;
 
-    /// <summary>Writes the shipped config with some edits applied.</summary>
+    /// <summary>
+    /// Writes the shipped config with some edits applied. Concurrency caps start out
+    /// of the way so that rate tests can send requests in parallel.
+    /// </summary>
     public void WriteConfig(Action<JsonNode> edit)
     {
         var config = ShippedConfig();
+        foreach (var (_, tier) in config["tiers"]!.AsObject()) tier!["maxConcurrent"] = 10_000;
         edit(config);
         WriteConfig(config.ToJsonString());
     }
@@ -50,12 +54,12 @@ public sealed class TestApi : WebApplicationFactory<Program>
         });
     }
 
-    public Task<HttpResponseMessage> Send(string method, string path, string? org = "acme", string? orgHeader = null)
+    public Task<HttpResponseMessage> Send(string method, string path, string? org = "acme", string? orgHeader = null, CancellationToken cancel = default)
     {
         var request = new HttpRequestMessage(new HttpMethod(method), path);
         if (org is not null) request.Headers.Add("X-Api-Key", $"demo-key-{org}");
         if (orgHeader is not null) request.Headers.Add("X-Org-Id", orgHeader);
-        return Server.CreateClient().SendAsync(request);
+        return Server.CreateClient().SendAsync(request, cancel);
     }
 
     /// <summary>Sends requests concurrently and returns how many succeeded and how many got a 429.</summary>

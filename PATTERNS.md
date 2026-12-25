@@ -13,13 +13,14 @@ to see why a part exists.
 1 Fair Share
 |-- 2 One Gate
 |   |-- 3 Proven Identity
-|   `-- 8 Open When Broken
+|   `-- 9 Open When Broken
 |-- 4 Refilling Allowance
 |   |-- 5 Narrower Door for Writes
 |   |   `-- 6 All or Nothing
 |   `-- 7 Honest Refusal
-`-- 9 Limits as Settings
-    `-- 10 Rehearsal
+|-- 8 Limited Seats
+`-- 10 Limits as Settings
+    `-- 11 Rehearsal
 ```
 
 ---
@@ -35,8 +36,8 @@ can, and everyone else pays for it.
 
 **Solution.** Give each organization its own allowance and count only its own
 requests against it. Capacity stays shared, but one client's excess now falls on
-that client. Build this with *One Gate (2)*, *Refilling Allowance (4)*, and
-*Limits as Settings (9)*.
+that client. Build this with *One Gate (2)*, *Refilling Allowance (4)*,
+*Limited Seats (8)*, and *Limits as Settings (10)*.
 
 *Still unresolved:* allowances are per organization, so many clients busy at once
 can still exceed the total. That needs a further pattern, load shedding, which is
@@ -53,7 +54,7 @@ one eventually forgets. Yet some routes do need their own limit.
 **Solution.** Put one middleware in front of all routes, and have it look up any
 special limit by the route the router chose. Routes contain no limiting code and
 cannot forget it, while a costly route can still be treated differently. Place it
-after *Proven Identity (3)*, and decide how it fails with *Open When Broken (8)*.
+after *Proven Identity (3)*, and decide how it fails with *Open When Broken (9)*.
 
 ## 3. Proven Identity
 
@@ -122,7 +123,21 @@ limit's name, and a `Retry-After` computed from the refill rate and rounded up. 
 client that obeys gets its work done at the earliest useful moment, which is also
 the least load for the service.
 
-## 8. Open When Broken
+## 8. Limited Seats
+
+**Context.** *Refilling Allowance (4)* counts arrivals. *Fair Share (1)* also
+depends on how long each request stays.
+
+**Problem.** A slow request holds threads and connections until it ends. A client
+well within its rate can start many slow requests together and take all of them. A
+lower rate would stop that, but would also punish clients whose requests are quick.
+
+**Solution.** Give each organization a fixed number of seats. A request takes one
+on arrival and gives it back when it ends, however it ends. With none free, it is
+refused at once and spends no tokens. Quick requests free their seats fast and
+rarely notice; slow ones can fill only their own organization's seats.
+
+## 9. Open When Broken
 
 **Context.** *One Gate (2)* puts every request behind a single piece of code.
 
@@ -135,7 +150,7 @@ that someone is alerted to. The service survives the fault, and the loss of
 protection is brief because it is seen. The log exists here; the alert is still
 to be built.
 
-## 9. Limits as Settings
+## 10. Limits as Settings
 
 **Context.** *Fair Share (1)* needs numbers, and the right ones change with
 clients and capacity.
@@ -147,11 +162,11 @@ protect none.
 **Solution.** Keep limits in a file the running service re-reads, and check the
 whole file before using any of it. A bad edit is rejected and the last good limits
 stay in force, so changing them is both fast and safe. A valid number can still be
-the wrong one, so add *Rehearsal (10)*.
+the wrong one, so add *Rehearsal (11)*.
 
-## 10. Rehearsal
+## 11. Rehearsal
 
-**Context.** *Limits as Settings (9)* catches malformed limits, not mistaken ones.
+**Context.** *Limits as Settings (10)* catches malformed limits, not mistaken ones.
 
 **Problem.** Only real traffic shows whether a limit is right, but enforcing a
 wrong one on real traffic hurts the clients it was meant to protect.

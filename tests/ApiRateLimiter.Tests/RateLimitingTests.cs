@@ -25,7 +25,7 @@ public class RateLimitingTests
         Assert.Equal("1", response.Headers.GetValues("Retry-After").Single());
         var error = await ErrorOf(response);
         Assert.Equal("org-total", (string?)error["limit"]);
-        Assert.Equal(100, (int?)error["limitPerMinute"]);
+        Assert.Contains("limit of 100 requests per minute", (string?)error["message"]);
     }
 
     [Fact]
@@ -178,6 +178,7 @@ public class RateLimitingTests
         var config = TestApi.ShippedConfig();
         config["tiers"]!["standard"]!["write"]!["perMinute"] = 100;
         config["tiers"]!["premium"]!["total"]!["burst"] = 0;
+        config["tiers"]!["anonymous"]!["maxConcurrent"] = 0;
         config["orgs"]!["org_x"] = new JsonObject { ["tier"] = "gold" };
         config["endpoints"]![0]!["limits"]!.AsObject().Remove("premium");
 
@@ -185,6 +186,7 @@ public class RateLimitingTests
 
         Assert.Contains("tiers.standard: write.perMinute must be lower", message);
         Assert.Contains("tiers.premium.total.burst", message);
+        Assert.Contains("tiers.anonymous.maxConcurrent", message);
         Assert.Contains("\"gold\"", message);
         Assert.Contains("must define \"premium\"", message);
     }
